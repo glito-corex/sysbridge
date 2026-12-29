@@ -32,10 +32,13 @@ const FIRST_MENU_ID: usize = 100;
 const MARGIN: i32 = 12;
 const GAP: i32 = 8;
 
+/// Menu callbacks of the running window, indexed by command id.
+type MenuHandlers = RefCell<Vec<Rc<Slot<dyn FnMut()>>>>;
+
 thread_local! {
     static RUNNING: Cell<bool> = const { Cell::new(false) };
     static FONT: Cell<HFONT> = const { Cell::new(null_mut()) };
-    static MENU_HANDLERS: RefCell<Vec<Rc<Slot<dyn FnMut()>>>> = const { RefCell::new(Vec::new()) };
+    static MENU_HANDLERS: MenuHandlers = const { RefCell::new(Vec::new()) };
     static PANIC: RefCell<Option<Box<dyn Any + Send>>> = const { RefCell::new(None) };
 }
 
