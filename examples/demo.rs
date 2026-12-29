@@ -1,0 +1,72 @@
+//! Widgets, events, menus, dialogs, clipboard and system information.
+#![windows_subsystem = "windows"]
+
+use system_lib::*;
+
+fn main() {
+    let mut app = Application::new();
+    let mut window = Window::new("system_lib demo");
+
+    let input = TextInput::new("Type here");
+    let status = Label::new("Ready");
+    let copy = Button::new("Copy to clipboard");
+    let about = Button::new("System information");
+
+    input.on_change({
+        let status = status.clone();
+        move |text| status.set_text(&format!("{} characters", text.chars().count()))
+    });
+    copy.on_click({
+        let (input, status) = (input.clone(), status.clone());
+        move || match clipboard::set_text(&input.text()) {
+            Ok(()) => status.set_text("Copied"),
+            Err(error) => status.set_text(&error.to_string()),
+        }
+    });
+    about.on_click(|| match system::info() {
+        Ok(info) => dialogs::message(
+            "System",
+            &format!(
+                "{} {} ({})\n{} logical processors\n{} MiB of memory",
+                info.os_name,
+                info.os_version,
+                info.arch,
+                info.cpu_count,
+                info.total_memory / (1024 * 1024)
+            ),
+        ),
+        Err(error) => dialogs::message("System", &error.to_string()),
+    });
+
+    let file = Menu::new("File")
+        .item("Open...", {
+            let status = status.clone();
+            move || match dialogs::open_file() {
+                Ok(Some(path)) => status.set_text(&path.display().to_string()),
+                Ok(None) => status.set_text("Cancelled"),
+                Err(error) => status.set_text(&error.to_string()),
+            }
+        })
+        .separator()
+        .item("Quit", {
+            let window = window.clone();
+            move || window.close()
+        });
+
+    window.on_close(|| dialogs::confirm("Quit", "Close the application?"));
+    window.on_key_down({
+        let window = window.clone();
+        move |event| {
+            if event.key == Key::Escape {
+                window.close();
+            }
+        }
+    });
+
+    window.add_menu(file);
+    window.add(status);
+    window.add(input);
+    window.add(copy);
+    window.add(about);
+    app.run(window);
+}
