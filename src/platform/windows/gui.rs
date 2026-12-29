@@ -54,7 +54,9 @@ fn guard<R>(callback: impl FnOnce() -> R) -> Option<R> {
     match catch_unwind(AssertUnwindSafe(callback)) {
         Ok(value) => Some(value),
         Err(payload) => {
-            PANIC.with(|p| p.borrow_mut().get_or_insert(payload));
+            PANIC.with(|p| {
+                p.borrow_mut().get_or_insert(payload);
+            });
             // SAFETY: ends this thread's message loop.
             unsafe { PostQuitMessage(1) };
             None
