@@ -27,7 +27,7 @@ pub mod system;
 
 pub use error::{Error, Result};
 pub use events::{Key, KeyEvent, MouseButton, MouseEvent, Position, Size};
-pub use gui::{Application, Button, Label, Menu, TextInput, Widget, Window};
+pub use gui::{Application, Button, CheckBox, Column, Label, Menu, Row, TextInput, Widget, Window};
 
 // Already portable in the standard library: re-exported, not wrapped.
 pub use std::{env, fs, process};

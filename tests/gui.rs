@@ -53,7 +53,40 @@ fn window_round_trip() {
         }
     });
 
+    let check = CheckBox::new("check");
+    let toggled = Rc::new(Cell::new(false));
+    check.on_toggle({
+        let toggled = toggled.clone();
+        move |checked| toggled.set(checked)
+    });
+    let mut row = Row::new();
+    let mut column = Column::new();
+    column.add(Label::new("nested"));
+    row.add(column);
+    window.add(row.clone());
+    let late = CheckBox::new("late");
+
     app.try_run(window).expect("window");
+    assert!(!toggled.get());
+    assert!(!late.is_checked());
+
+    let mut window = Window::new("containers");
+    let mut other = Row::new();
+    window.add(other.clone());
+    window.on_open({
+        let (window, check, late) = (window.clone(), check.clone(), late.clone());
+        move || {
+            other.add(check.clone());
+            other.add(late.clone());
+            late.set_checked(true);
+            check.click();
+            assert!(check.is_checked());
+            assert!(late.is_checked());
+            window.close();
+        }
+    });
+    app.try_run(window).expect("second window");
+    assert!(toggled.get());
 
     assert!(opened.get());
     assert_eq!(changes.get(), 1);

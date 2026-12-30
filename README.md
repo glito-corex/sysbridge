@@ -29,13 +29,13 @@ It is a plain `rlib`: no DLL to ship.
 
 | Area | Content |
 | --- | --- |
-| GUI | one window per `run`, buttons, labels, single-line inputs, menus, keyboard, mouse, resize, position |
+| GUI | one window per `run`, buttons, check boxes, labels, single-line inputs, rows and columns, menus, keyboard, mouse, resize, position |
 | Dialogs | message, confirm, open file, save file |
 | Clipboard | text |
 | System | OS version, CPU count, memory, computer and user names |
 | `fs`, `env`, `process` | the standard library modules, re-exported |
 
-Not yet: several windows, free positioning of widgets, other widgets, notifications, console control, custom drawing.
+Not yet: several windows, free positioning of widgets, removing widgets, other widgets, notifications, console control, custom drawing.
 
 ## Layout
 

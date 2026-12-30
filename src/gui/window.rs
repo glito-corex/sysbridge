@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::{Menu, Slot, Widget, WidgetState};
+use super::{flatten, set_window, Menu, Slot, Widget, WidgetState};
 use crate::platform::gui as backend;
 use crate::{KeyEvent, MouseEvent, Position, Size};
 
@@ -20,20 +20,29 @@ pub(crate) struct WindowState {
 }
 
 impl WindowState {
+    /// Every widget of the window, including those inside containers.
+    pub(crate) fn all_widgets(&self) -> Vec<Rc<WidgetState>> {
+        let roots = self.widgets.borrow().clone();
+        let mut all = Vec::new();
+        flatten(&roots, &mut all);
+        all
+    }
+
     pub(crate) fn release_callbacks(&self) {
         self.on_open.clear();
         self.on_resize.clear();
         self.on_close.clear();
         self.on_key_down.clear();
         self.on_mouse_down.clear();
-        let widgets = self.widgets.borrow().clone();
+        let widgets = self.all_widgets();
         widgets.iter().for_each(|w| w.release_callbacks());
         let menus = self.menus.borrow().clone();
         menus.iter().for_each(Menu::release_callbacks);
     }
 }
 
-/// A top-level window. Widgets are stacked vertically in the order added.
+/// A top-level window. Widgets are stacked vertically in the order added;
+/// use [`Row`](crate::Row) to place some side by side.
 ///
 /// Cloning gives another handle to the same window.
 #[derive(Clone)]
@@ -61,19 +70,14 @@ impl Window {
         }))
     }
 
-    /// Adds a widget. A widget already shown in a window is ignored.
+    /// Adds a widget or container. A widget already placed is ignored.
     pub fn add(&mut self, widget: impl Widget) {
         let widget = widget.state();
-        let duplicate = self
-            .0
-            .widgets
-            .borrow()
-            .iter()
-            .any(|w| Rc::ptr_eq(w, &widget));
-        if duplicate || widget.native.get().is_some() {
+        if widget.placed.replace(true) {
             return;
         }
         self.0.widgets.borrow_mut().push(widget.clone());
+        set_window(&widget, &Rc::downgrade(&self.0));
         if let Some(handle) = self.0.native.get() {
             backend::attach(handle, &self.0, &widget);
         }

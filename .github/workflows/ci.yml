@@ -33,6 +33,23 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - name: Release build
         run: cargo build --release --examples --locked
+      - name: Screenshot of the demo
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $demo = Start-Process target/release/examples/demo.exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($demo.HasExited) { throw "demo.exe exited with code $($demo.ExitCode)" }
+          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+          $image.Save("$PWD/demo.png")
+          Stop-Process -Id $demo.Id
+      - uses: actions/upload-artifact@v7
+        with:
+          name: demo-screenshot
+          path: demo.png
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: examples-windows-x64

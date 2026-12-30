@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState}
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::{last_error, wide};
-use crate::gui::{Kind, MenuEntry, Slot, WidgetState, WindowState};
+use crate::gui::{arrange, flatten, Kind, MenuEntry, Slot, WidgetState, WindowState};
 use crate::{Error, Key, KeyEvent, MouseButton, MouseEvent, Position, Result, Size};
 
 pub(crate) type Handle = isize;
@@ -29,8 +29,7 @@ pub(crate) type Handle = isize;
 const WM_APP_OPEN: u32 = WM_APP + 1;
 const CLASS_NAME: &str = "system_lib.Window";
 const FIRST_MENU_ID: usize = 100;
-const MARGIN: i32 = 12;
-const GAP: i32 = 8;
+const CHECKED: WPARAM = 1;
 
 /// Menu callbacks of the running window, indexed by command id.
 type MenuHandlers = RefCell<Vec<Rc<Slot<dyn FnMut()>>>>;
@@ -174,8 +173,7 @@ fn create(state: &Rc<WindowState>) -> Result<HWND> {
     unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, Rc::as_ptr(state) as isize) };
     state.native.set(Some(handle));
 
-    let widgets = state.widgets.borrow().clone();
-    for widget in &widgets {
+    for widget in &state.all_widgets() {
         if let Err(error) = create_child(window, widget) {
             destroy(state);
             return Err(error);
@@ -188,9 +186,14 @@ fn create(state: &Rc<WindowState>) -> Result<HWND> {
 }
 
 fn create_child(parent: HWND, widget: &WidgetState) -> Result<()> {
+    if widget.kind.is_container() {
+        return Ok(());
+    }
     let (class, style, ex_style) = match widget.kind {
         Kind::Button => ("BUTTON", WS_TABSTOP | BS_PUSHBUTTON as u32, 0),
         Kind::Label => ("STATIC", 0, 0),
+        Kind::CheckBox => ("BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0),
+        Kind::Row | Kind::Column => unreachable!("containers have no control"),
         Kind::TextInput => ("EDIT", WS_TABSTOP | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE),
     };
     let class = wide(class);
@@ -218,12 +221,19 @@ fn create_child(parent: HWND, widget: &WidgetState) -> Result<()> {
     widget.native.set(Some(child as Handle));
     apply_font(child);
     set_enabled(child as Handle, widget.enabled.get());
+    if widget.kind == Kind::CheckBox {
+        set_checked(child as Handle, widget.checked.get());
+    }
     Ok(())
 }
 
-pub(crate) fn attach(window: Handle, state: &WindowState, widget: &WidgetState) {
-    if let Err(error) = create_child(hwnd(window), widget) {
-        panic!("system_lib: {error}");
+pub(crate) fn attach(window: Handle, state: &WindowState, widget: &Rc<WidgetState>) {
+    let mut all = Vec::new();
+    flatten(std::slice::from_ref(widget), &mut all);
+    for item in &all {
+        if let Err(error) = create_child(hwnd(window), item) {
+            panic!("system_lib: {error}");
+        }
     }
     layout(hwnd(window), state);
 }
@@ -260,29 +270,21 @@ fn client_size(window: HWND) -> Size {
 }
 
 fn layout(window: HWND, state: &WindowState) {
-    let width = scale((client_size(window).width - 2 * MARGIN).max(0), window);
-    let mut top = MARGIN;
-    let widgets = state.widgets.borrow().clone();
-    for widget in &widgets {
-        let height = match widget.kind {
-            Kind::Label => 20,
-            Kind::TextInput => 26,
-            Kind::Button => 32,
-        };
+    let roots = state.widgets.borrow().clone();
+    for (widget, frame) in arrange(&roots, client_size(window).width) {
         if let Some(child) = widget.native.get() {
             // SAFETY: the child is a live window of `window`.
             unsafe {
                 MoveWindow(
                     hwnd(child),
-                    scale(MARGIN, window),
-                    scale(top, window),
-                    width,
-                    scale(height, window),
+                    scale(frame.x, window),
+                    scale(frame.y, window),
+                    scale(frame.width, window),
+                    scale(frame.height, window),
                     1,
                 )
             };
         }
-        top += height + GAP;
     }
 }
 
@@ -382,6 +384,12 @@ pub(crate) fn set_text(window: Handle, text: &str) {
 pub(crate) fn set_enabled(window: Handle, enabled: bool) {
     // SAFETY: no pointers.
     unsafe { EnableWindow(hwnd(window), enabled.into()) };
+}
+
+pub(crate) fn set_checked(window: Handle, checked: bool) {
+    let value = if checked { CHECKED } else { 0 };
+    // SAFETY: no pointers.
+    unsafe { SendMessageW(hwnd(window), BM_SETCHECK, value, 0) };
 }
 
 pub(crate) fn click(window: Handle) {
@@ -599,8 +607,7 @@ fn handle_message(
         }
         WM_DESTROY => {
             // Controls still exist here: keep their text readable afterwards.
-            let widgets = state.widgets.borrow().clone();
-            for widget in &widgets {
+            for widget in &state.all_widgets() {
                 if let Some(child) = widget.native.take() {
                     *widget.text.borrow_mut() = text(child);
                 }
@@ -630,17 +637,22 @@ fn command(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
         return;
     }
     let widget = state
-        .widgets
-        .borrow()
-        .iter()
-        .find(|w| w.native.get() == Some(lparam))
-        .cloned();
+        .all_widgets()
+        .into_iter()
+        .find(|w| w.native.get() == Some(lparam));
     let Some(widget) = widget else {
         return;
     };
     match widget.kind {
         Kind::Button if notification == BN_CLICKED => {
             widget.on_click.call(|f| f());
+        }
+        Kind::CheckBox if notification == BN_CLICKED => {
+            // SAFETY: no pointers.
+            let state = unsafe { SendMessageW(lparam as HWND, BM_GETCHECK, 0, 0) };
+            let checked = state == CHECKED as LRESULT;
+            widget.checked.set(checked);
+            widget.on_toggle.call(|f| f(checked));
         }
         Kind::TextInput if notification == EN_CHANGE => {
             let value = text(lparam);

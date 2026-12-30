@@ -63,10 +63,20 @@ fn main() {
         }
     });
 
+    let enabled = CheckBox::new("Allow copying");
+    enabled.set_checked(true);
+    enabled.on_toggle({
+        let copy = copy.clone();
+        move |checked| copy.set_enabled(checked)
+    });
+    let mut buttons = Row::new();
+    buttons.add(copy);
+    buttons.add(about);
+
     window.add_menu(file);
     window.add(status);
     window.add(input);
-    window.add(copy);
-    window.add(about);
+    window.add(enabled);
+    window.add(buttons);
     app.run(window);
 }

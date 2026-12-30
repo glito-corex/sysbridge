@@ -1,17 +1,19 @@
 //! Platform-neutral GUI objects. The backend reads their state.
 
 mod application;
+mod layout;
 mod menu;
 mod widgets;
 mod window;
 
 pub use application::Application;
 pub use menu::Menu;
-pub use widgets::{Button, Label, TextInput, Widget};
+pub use widgets::{Button, CheckBox, Column, Label, Row, TextInput, Widget};
 pub use window::Window;
 
+pub(crate) use layout::arrange;
 pub(crate) use menu::MenuEntry;
-pub(crate) use widgets::{Kind, WidgetState};
+pub(crate) use widgets::{flatten, set_window, Kind, WidgetState};
 pub(crate) use window::WindowState;
 
 use std::cell::RefCell;
