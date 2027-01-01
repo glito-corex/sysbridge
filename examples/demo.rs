@@ -48,10 +48,7 @@ fn main() {
             }
         })
         .separator()
-        .item("Quit", {
-            let window = window.clone();
-            move || window.close()
-        });
+        .item("Quit", Application::quit);
 
     window.on_close(|| dialogs::confirm("Quit", "Close the application?"));
     window.on_key_down({
@@ -69,9 +66,26 @@ fn main() {
         let copy = copy.clone();
         move |checked| copy.set_enabled(checked)
     });
+    let mut other = Window::new("Second window");
+    other.set_size(Size {
+        width: 320,
+        height: 200,
+    });
+    other.add(Label::new("Opened from the main window"));
+    let open = Button::new("New window");
+    open.on_click({
+        let status = status.clone();
+        move || {
+            if let Err(error) = other.show() {
+                status.set_text(&error.to_string());
+            }
+        }
+    });
+
     let mut buttons = Row::new();
     buttons.add(copy);
     buttons.add(about);
+    buttons.add(open);
 
     window.add_menu(file);
     window.add(status);

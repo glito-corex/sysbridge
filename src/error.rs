@@ -13,6 +13,8 @@ pub enum Error {
     },
     /// An application loop is already running on this thread.
     AlreadyRunning,
+    /// The operation needs a running application.
+    NotRunning,
 }
 
 /// Result alias used by this crate.
@@ -23,6 +25,7 @@ impl fmt::Display for Error {
         match self {
             Error::Os { operation, code } => write!(f, "{operation} failed (OS error {code})"),
             Error::AlreadyRunning => f.write_str("an application loop is already running"),
+            Error::NotRunning => f.write_str("the application is not running"),
         }
     }
 }

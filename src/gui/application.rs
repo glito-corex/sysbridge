@@ -17,7 +17,13 @@ impl Application {
         }
     }
 
-    /// Shows `window` and processes events until it closes.
+    /// Closes every window, which makes [`Application::run`] return.
+    /// [`Window::on_close`] is not called.
+    pub fn quit() {
+        platform::gui::quit();
+    }
+
+    /// Shows `window` and processes events until every window has closed.
     ///
     /// Callbacks are released when this returns.
     ///
@@ -32,9 +38,7 @@ impl Application {
 
     /// Like [`Application::run`], returning failures instead of panicking.
     pub fn try_run(&mut self, window: Window) -> Result<()> {
-        let result = platform::gui::run(window.state());
-        window.state().release_callbacks();
-        result
+        platform::gui::run(window.state())
     }
 }
 

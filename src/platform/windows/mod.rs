@@ -1,6 +1,7 @@
 pub(crate) mod clipboard;
 pub(crate) mod dialogs;
 pub(crate) mod gui;
+mod lifecycle;
 mod styles;
 pub(crate) mod system;
 

@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use super::{flatten, set_window, Menu, Slot, Widget, WidgetState};
 use crate::platform::gui as backend;
-use crate::{KeyEvent, MouseEvent, Position, Size};
+use crate::{KeyEvent, MouseEvent, Position, Result, Size};
 
 pub(crate) struct WindowState {
     pub(crate) title: RefCell<String>,
@@ -12,6 +12,9 @@ pub(crate) struct WindowState {
     pub(crate) widgets: RefCell<Vec<Rc<WidgetState>>>,
     pub(crate) menus: RefCell<Vec<Menu>>,
     pub(crate) native: Cell<Option<backend::Handle>>,
+    /// Backend resources of the shown window.
+    pub(crate) font: Cell<isize>,
+    pub(crate) menu_handlers: RefCell<Vec<Rc<Slot<dyn FnMut()>>>>,
     pub(crate) on_open: Slot<dyn FnMut()>,
     pub(crate) on_resize: Slot<dyn FnMut(Size)>,
     pub(crate) on_close: Slot<dyn FnMut() -> bool>,
@@ -62,12 +65,29 @@ impl Window {
             widgets: RefCell::default(),
             menus: RefCell::default(),
             native: Cell::new(None),
+            font: Cell::new(0),
+            menu_handlers: RefCell::default(),
             on_open: Slot::default(),
             on_resize: Slot::default(),
             on_close: Slot::default(),
             on_key_down: Slot::default(),
             on_mouse_down: Slot::default(),
         }))
+    }
+
+    /// Shows this window while the application runs, or brings it to the front
+    /// if it is already shown. The application ends when its last window
+    /// closes.
+    ///
+    /// The first window is shown by [`Application::run`](crate::Application::run);
+    /// call this from a callback to open others.
+    pub fn show(&self) -> Result<()> {
+        backend::show(&self.0)
+    }
+
+    /// Whether the window is currently shown.
+    pub fn is_open(&self) -> bool {
+        self.0.native.get().is_some()
     }
 
     /// Adds a widget or container. A widget already placed is ignored.

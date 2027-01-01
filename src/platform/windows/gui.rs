@@ -1,8 +1,5 @@
 //! Win32 backend for windows and widgets.
 
-use std::any::Any;
-use std::cell::{Cell, RefCell};
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 
@@ -20,9 +17,11 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use super::lifecycle::guard;
+pub(crate) use super::lifecycle::{quit, run, show};
 use super::{last_error, wide};
 use crate::gui::{arrange, flatten, Kind, MenuEntry, Slot, WidgetState, WindowState};
-use crate::{Error, Key, KeyEvent, MouseButton, MouseEvent, Position, Result, Size};
+use crate::{Key, KeyEvent, MouseButton, MouseEvent, Position, Result, Size};
 
 pub(crate) type Handle = isize;
 
@@ -30,16 +29,6 @@ const WM_APP_OPEN: u32 = WM_APP + 1;
 const CLASS_NAME: &str = "system_lib.Window";
 const FIRST_MENU_ID: usize = 100;
 const CHECKED: WPARAM = 1;
-
-/// Menu callbacks of the running window, indexed by command id.
-type MenuHandlers = RefCell<Vec<Rc<Slot<dyn FnMut()>>>>;
-
-thread_local! {
-    static RUNNING: Cell<bool> = const { Cell::new(false) };
-    static FONT: Cell<HFONT> = const { Cell::new(null_mut()) };
-    static MENU_HANDLERS: MenuHandlers = const { RefCell::new(Vec::new()) };
-    static PANIC: RefCell<Option<Box<dyn Any + Send>>> = const { RefCell::new(None) };
-}
 
 fn hwnd(handle: Handle) -> HWND {
     handle as HWND
@@ -51,64 +40,24 @@ pub(crate) fn init() {
     super::styles::enable();
 }
 
-/// Runs a callback, holding back panics so they never cross the FFI boundary.
-fn guard<R>(callback: impl FnOnce() -> R) -> Option<R> {
-    match catch_unwind(AssertUnwindSafe(callback)) {
-        Ok(value) => Some(value),
-        Err(payload) => {
-            PANIC.with(|p| {
-                p.borrow_mut().get_or_insert(payload);
-            });
-            // SAFETY: ends this thread's message loop.
-            unsafe { PostQuitMessage(1) };
-            None
-        }
-    }
-}
-
-struct RunGuard;
-
-impl Drop for RunGuard {
-    fn drop(&mut self) {
-        RUNNING.set(false);
-        MENU_HANDLERS.with(|m| m.borrow_mut().clear());
-        let font = FONT.replace(null_mut());
-        if !font.is_null() {
-            // SAFETY: the font is ours and its windows are destroyed.
-            unsafe { DeleteObject(font) };
-        }
-    }
-}
-
-pub(crate) fn run(state: &Rc<WindowState>) -> Result<()> {
-    if RUNNING.replace(true) {
-        return Err(Error::AlreadyRunning);
-    }
-    let _guard = RunGuard;
+/// Creates the native window of `state` and shows it.
+pub(super) fn open(state: &Rc<WindowState>) -> Result<()> {
     let window = create(state)?;
     // SAFETY: `window` was just created on this thread.
     unsafe {
         ShowWindow(window, SW_SHOWNORMAL);
         PostMessageW(window, WM_APP_OPEN, 0, 0);
     }
-    let result = message_loop(state, window);
-    destroy(state);
-    if let Some(payload) = PANIC.with(|p| p.borrow_mut().take()) {
-        resume_unwind(payload);
-    }
-    result
+    Ok(())
 }
 
-/// Destroys the window if it still exists and discards the quit message.
-fn destroy(state: &WindowState) {
-    let Some(handle) = state.native.get() else {
-        return;
-    };
-    // SAFETY: the handle is live; MSG is plain data.
+pub(super) fn focus(window: Handle) {
+    // SAFETY: no pointers.
     unsafe {
-        DestroyWindow(hwnd(handle));
-        let mut msg: MSG = std::mem::zeroed();
-        while PeekMessageW(&mut msg, null_mut(), WM_QUIT, WM_QUIT, PM_REMOVE) != 0 {}
+        if IsIconic(hwnd(window)) != 0 {
+            ShowWindow(hwnd(window), SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd(window));
     }
 }
 
@@ -166,16 +115,16 @@ fn create(state: &Rc<WindowState>) -> Result<HWND> {
         return Err(last_error("CreateWindowExW"));
     }
     let handle = window as Handle;
-    replace_font(window);
+    replace_font(window, state);
     refresh_menu(handle, state);
     set_size(handle, state.size.get());
-    // SAFETY: `state` outlives the window: `run` destroys it before returning.
+    // SAFETY: the open-window list keeps `state` alive until after the window.
     unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, Rc::as_ptr(state) as isize) };
     state.native.set(Some(handle));
 
     for widget in &state.all_widgets() {
-        if let Err(error) = create_child(window, widget) {
-            destroy(state);
+        if let Err(error) = create_child(window, state.font.get(), widget) {
+            close(handle);
             return Err(error);
         }
     }
@@ -185,7 +134,7 @@ fn create(state: &Rc<WindowState>) -> Result<HWND> {
     Ok(window)
 }
 
-fn create_child(parent: HWND, widget: &WidgetState) -> Result<()> {
+fn create_child(parent: HWND, font: isize, widget: &WidgetState) -> Result<()> {
     if widget.kind.is_container() {
         return Ok(());
     }
@@ -219,7 +168,7 @@ fn create_child(parent: HWND, widget: &WidgetState) -> Result<()> {
         return Err(last_error("CreateWindowExW"));
     }
     widget.native.set(Some(child as Handle));
-    apply_font(child);
+    apply_font(child, font);
     set_enabled(child as Handle, widget.enabled.get());
     if widget.kind == Kind::CheckBox {
         set_checked(child as Handle, widget.checked.get());
@@ -231,7 +180,7 @@ pub(crate) fn attach(window: Handle, state: &WindowState, widget: &Rc<WidgetStat
     let mut all = Vec::new();
     flatten(std::slice::from_ref(widget), &mut all);
     for item in &all {
-        if let Err(error) = create_child(hwnd(window), item) {
+        if let Err(error) = create_child(hwnd(window), state.font.get(), item) {
             panic!("system_lib: {error}");
         }
     }
@@ -289,7 +238,7 @@ fn layout(window: HWND, state: &WindowState) {
 }
 
 /// Creates the message font for the window's DPI.
-fn replace_font(window: HWND) {
+fn replace_font(window: HWND, state: &WindowState) {
     // SAFETY: NONCLIENTMETRICSW is plain data and `cbSize` is set.
     let font = unsafe {
         let mut metrics: NONCLIENTMETRICSW = std::mem::zeroed();
@@ -306,25 +255,29 @@ fn replace_font(window: HWND) {
         }
         CreateFontIndirectW(&metrics.lfMessageFont)
     };
-    let old = FONT.replace(font);
+    let old = state.font.replace(font as isize);
     // SAFETY: `window` is live; the old font is replaced before deletion.
     unsafe {
         let mut child = GetWindow(window, GW_CHILD);
         while !child.is_null() {
-            apply_font(child);
+            apply_font(child, font as isize);
             child = GetWindow(child, GW_HWNDNEXT);
         }
-        if !old.is_null() {
-            DeleteObject(old);
-        }
+        delete_font(old);
     }
 }
 
-fn apply_font(window: HWND) {
-    let font = FONT.get();
-    if !font.is_null() {
+fn apply_font(window: HWND, font: isize) {
+    if font != 0 {
         // SAFETY: the font stays alive while the window exists.
         unsafe { SendMessageW(window, WM_SETFONT, font as WPARAM, 1) };
+    }
+}
+
+fn delete_font(font: isize) {
+    if font != 0 {
+        // SAFETY: the font is ours and no longer used for drawing.
+        unsafe { DeleteObject(font as HFONT) };
     }
 }
 
@@ -362,7 +315,7 @@ pub(crate) fn refresh_menu(window: Handle, state: &WindowState) {
             DestroyMenu(old);
         }
     }
-    MENU_HANDLERS.with(|m| *m.borrow_mut() = handlers);
+    *state.menu_handlers.borrow_mut() = handlers;
 }
 
 pub(crate) fn text(window: Handle) -> String {
@@ -463,31 +416,8 @@ fn record_position(window: HWND, state: &WindowState) {
     }
 }
 
-fn message_loop(state: &WindowState, window: HWND) -> Result<()> {
-    // SAFETY: MSG is plain data filled by GetMessageW.
-    unsafe {
-        let mut msg: MSG = std::mem::zeroed();
-        loop {
-            match GetMessageW(&mut msg, null_mut(), 0, 0) {
-                0 => return Ok(()),
-                -1 => return Err(last_error("GetMessageW")),
-                _ => {}
-            }
-            if state.native.get().is_some() && GetAncestor(msg.hwnd, GA_ROOT) == window {
-                guard(|| observe(state, window, &msg));
-            }
-            // Gives Tab navigation between controls.
-            if state.native.get().is_some() && IsDialogMessageW(window, &msg) != 0 {
-                continue;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-}
-
 /// Reports input aimed at the window or any of its controls.
-fn observe(state: &WindowState, window: HWND, msg: &MSG) {
+pub(super) fn observe(state: &WindowState, window: HWND, msg: &MSG) {
     let button = match msg.message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             // SAFETY: reads this thread's keyboard state.
@@ -544,11 +474,17 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: the pointer is null or the live state stored by `create`.
-    let state =
-        unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const WindowState).as_ref() };
+    // SAFETY: the pointer is null or comes from an `Rc` that the open-window
+    // list holds. The extra count keeps the state alive during the message.
+    let state = unsafe {
+        let pointer = GetWindowLongPtrW(window, GWLP_USERDATA) as *const WindowState;
+        (!pointer.is_null()).then(|| {
+            Rc::increment_strong_count(pointer);
+            Rc::from_raw(pointer)
+        })
+    };
     if let Some(state) = state {
-        if guard(|| handle_message(state, window, message, wparam, lparam)).unwrap_or(false) {
+        if guard(|| handle_message(&state, window, message, wparam, lparam)).unwrap_or(false) {
             return 0;
         }
     }
@@ -583,7 +519,7 @@ fn handle_message(
             }
         }
         WM_DPICHANGED => {
-            replace_font(window);
+            replace_font(window, state);
             // SAFETY: for this message, `lparam` points to the suggested RECT.
             unsafe {
                 let rect = &*(lparam as *const RECT);
@@ -613,10 +549,12 @@ fn handle_message(
                 }
             }
             state.native.set(None);
-            // SAFETY: detaches the state pointer and ends the loop.
+            delete_font(state.font.take());
+            // SAFETY: detaches the state pointer; no pointers are posted.
             unsafe {
                 SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-                PostQuitMessage(0);
+                // Wakes the loop so it can see that the window is gone.
+                PostMessageW(null_mut(), WM_NULL, 0, 0);
             }
         }
         _ => return false,
@@ -630,7 +568,7 @@ fn command(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
     if lparam == 0 {
         let handler = low
             .checked_sub(FIRST_MENU_ID)
-            .and_then(|index| MENU_HANDLERS.with(|m| m.borrow().get(index).cloned()));
+            .and_then(|index| state.menu_handlers.borrow().get(index).cloned());
         if let Some(handler) = handler {
             handler.call(|f| f());
         }
