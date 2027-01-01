@@ -5,6 +5,9 @@ use super::{flatten, set_window, Menu, Slot, Widget, WidgetState};
 use crate::platform::gui as backend;
 use crate::{KeyEvent, MouseEvent, Position, Result, Size};
 
+/// Menu callbacks of a shown window, indexed by command id.
+type MenuHandlers = Vec<Rc<Slot<dyn FnMut()>>>;
+
 pub(crate) struct WindowState {
     pub(crate) title: RefCell<String>,
     pub(crate) size: Cell<Size>,
@@ -14,7 +17,7 @@ pub(crate) struct WindowState {
     pub(crate) native: Cell<Option<backend::Handle>>,
     /// Backend resources of the shown window.
     pub(crate) font: Cell<isize>,
-    pub(crate) menu_handlers: RefCell<Vec<Rc<Slot<dyn FnMut()>>>>,
+    pub(crate) menu_handlers: RefCell<MenuHandlers>,
     pub(crate) on_open: Slot<dyn FnMut()>,
     pub(crate) on_resize: Slot<dyn FnMut(Size)>,
     pub(crate) on_close: Slot<dyn FnMut() -> bool>,

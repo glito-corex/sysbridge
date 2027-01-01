@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use super::lifecycle::guard;
 pub(crate) use super::lifecycle::{quit, run, show};
 use super::{last_error, wide};
-use crate::gui::{arrange, flatten, Kind, MenuEntry, Slot, WidgetState, WindowState};
+use crate::gui::{arrange, flatten, Kind, MenuEntry, WidgetState, WindowState};
 use crate::{Key, KeyEvent, MouseButton, MouseEvent, Position, Result, Size};
 
 pub(crate) type Handle = isize;
